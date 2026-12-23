@@ -10,8 +10,9 @@
     --text:#e6ecf7; --muted:#8b97b3; --accent:#5b8cff;
     --backlog:#5a6480; --active:#5b8cff; --queue:#f0a93b; --done:#34c47b; --rework:#ff5d6c; --warn:#ffb020;
     --radius:12px;
-    /* One work square. Scales with the viewport so columns never need to clip or scroll sideways. */
-    --cell:clamp(8px,1.15vw,15px);
+    /* One work item. It spans its column's width, so only its height needs to scale — that keeps
+       a pile growing downward and never sideways, whatever the column is doing. */
+    --bar:clamp(4px,1.05vh,10px);
   }
   *{box-sizing:border-box;}
   html,body{height:100%;margin:0;}
@@ -56,9 +57,9 @@
   .board-shell{flex:1 1 auto;min-height:0;background:var(--panel);border:1px solid var(--line);
     border-radius:var(--radius);padding:10px;overflow:hidden;}
   .board{display:flex;gap:7px;align-items:stretch;height:100%;width:100%;min-width:0;}
-  /* Width comes entirely from --grow, which JS sets each sprint from how much work the column
-     holds. A zero flex-basis means the nine columns always divide the width that exists, so a
-     full column widens at its neighbours' expense instead of overflowing the board. */
+  /* Each column's share of the board is fixed by its type and never changes as work arrives: a
+     filling column grows downward, not outward, so the board never reflows horizontally. A zero
+     flex-basis means the nine columns always divide exactly the width that exists. */
   .col{display:flex;flex-direction:column;border-radius:10px;flex:var(--grow,2) 1 0;min-width:0;
     background:var(--panel2);border:1px solid var(--line);}
   .col.queue-col{background:#1a2034;border-style:dashed;}
@@ -85,14 +86,16 @@
   .ctag{display:none;font-size:9.5px;font-weight:700;color:var(--rework);text-transform:uppercase;
     letter-spacing:.05em;margin-top:5px;}
   .col.constraint .ctag{display:block;}
-  /* auto-fill means the squares re-flow to whatever width the column currently has; they shrink
-     to --cell rather than spilling out of it, so no column ever scrolls sideways. */
-  .list{display:grid;grid-template-columns:repeat(auto-fill,minmax(var(--cell),1fr));
-    align-content:start;gap:4px;padding:8px;flex:1 1 auto;
+  /* One item per row, stacking downward. A pile that outgrows the column scrolls vertically; it
+     never spreads across, so column width is independent of how much work is sitting there. */
+  .list{display:flex;flex-direction:column;justify-content:flex-start;gap:2px;padding:8px;flex:1 1 auto;
     min-height:0;min-width:0;overflow-y:auto;overflow-x:hidden;scrollbar-width:thin;}
 
   /* Work items — fill color marks the sprint a feature STARTED (its cohort) */
-  .item{aspect-ratio:1;min-width:0;max-width:15px;border-radius:4px;background:var(--backlog);
+  /* flex-shrink lets a 50-deep pile compress to fit its column instead of scrolling out of sight;
+     a short pile keeps the full --bar height, so stack height still reads as "how much work". */
+  .item{flex:0 1 var(--bar);height:var(--bar);min-height:2px;min-width:0;border-radius:3px;
+    background:var(--backlog);
     will-change:transform;transition:transform var(--flip,.55s) cubic-bezier(.4,0,.2,1);}
   .item.reworked{box-shadow:0 0 0 2px var(--rework);}
 
@@ -121,7 +124,7 @@
     .board{flex-direction:column;height:auto;gap:6px;}
     .col{flex:0 0 auto !important;flex-direction:row;align-items:stretch;}
     .col-head{flex:0 0 118px;border-bottom:none;border-right:1px solid var(--line);}
-    .list{min-height:44px;max-height:168px;}
+    .list{min-height:44px;max-height:208px;}
     .sprint{margin-left:0;}
   }
   @media(max-width:460px){
@@ -173,7 +176,7 @@
     <span><i class="sw" style="background:linear-gradient(90deg,hsl(53 68% 60%),hsl(180 68% 60%),hsl(306 68% 60%))"></i>Each color = the sprint a feature started</span>
     <span><i class="sw" style="background:transparent;box-shadow:0 0 0 2px var(--rework) inset"></i>Sent back for fixes</span>
     <span>Its <b>column</b> shows the stage it's in · dashed = a waiting queue</span>
-    <span>Busier steps grow wider</span>
+    <span>A taller stack = more work waiting there</span>
   </div>
 </div>
 
@@ -390,18 +393,14 @@
     for(const it of items){ const el=document.createElement('div'); el.className='item'; it.el=el; lists.backlog.appendChild(el); }
   }
 
-  // Columns share the board's width in proportion to --grow. Each column starts from a base
-  // weight and earns a little more for every item it holds, so a filling queue widens instead of
-  // squeezing its squares out of view. Capped so one busy column can't starve the rest.
-  const GROW_BASE={backlog:1.7, stage:2, queue:1.25, done:2};
+  // Columns share the board's width in proportion to --grow, set once from the column's type.
+  // How much work a column holds deliberately plays no part: a pile shows as stack height, so the
+  // board's geometry stays put from sprint 0 to sprint 40.
+  const GROW_BASE={backlog:2, stage:2, queue:1.4, done:2};
   function layoutColumns(){
-    const counts={backlog:backlog.length, done:done.length};
-    for(const st of STAGES) counts[st]=active[st].length;
-    for(const st of QUEUE_STAGES) counts['q-'+st]=queues[st].length;
     for(const c of LAYOUT){
       const k = c.type==='queue' ? ('q-'+c.key) : c.key;
-      const grow = GROW_BASE[c.type==='stage'?'stage':c.type] + Math.min(counts[k]||0,12)*0.11;
-      cols[k].style.setProperty('--grow',grow.toFixed(2));
+      cols[k].style.setProperty('--grow',GROW_BASE[c.type==='stage'?'stage':c.type]);
     }
   }
 
@@ -424,7 +423,7 @@
       active[st].forEach(it=>{ paint(it,false); lists[st].appendChild(it.el); });
     });
     done.forEach(it=>{ paint(it,false); lists.done.appendChild(it.el); });
-    layoutColumns();   // before the FLIP read, so squares animate into the new column widths
+    layoutColumns();   // before the FLIP read, so items animate from where they really were
     if(animate) els.forEach(e=>{
       const f=first.get(e),l=e.getBoundingClientRect(),dx=f.left-l.left,dy=f.top-l.top;
       if(dx||dy){ e.style.transition='none'; e.style.transform=`translate(${dx}px,${dy}px)`;
