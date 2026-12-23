@@ -10,9 +10,9 @@
     --text:#e6ecf7; --muted:#8b97b3; --accent:#5b8cff;
     --backlog:#5a6480; --active:#5b8cff; --queue:#f0a93b; --done:#34c47b; --rework:#ff5d6c; --warn:#ffb020;
     --radius:12px;
-    /* One work item. It spans its column's width, so only its height needs to scale — that keeps
-       a pile growing downward and never sideways, whatever the column is doing. */
-    --bar:clamp(4px,1.05vh,10px);
+    /* One work square, and the space between two of them. The square scales with the viewport and
+       with nothing else, so it never changes as work moves between columns. */
+    --cell:clamp(8px,1.15vw,15px); --gap:4px;
   }
   *{box-sizing:border-box;}
   html,body{height:100%;margin:0;}
@@ -86,16 +86,18 @@
   .ctag{display:none;font-size:9.5px;font-weight:700;color:var(--rework);text-transform:uppercase;
     letter-spacing:.05em;margin-top:5px;}
   .col.constraint .ctag{display:block;}
-  /* One item per row, stacking downward. A pile that outgrows the column scrolls vertically; it
-     never spreads across, so column width is independent of how much work is sitting there. */
-  .list{display:flex;flex-direction:column;justify-content:flex-start;gap:2px;padding:8px;flex:1 1 auto;
+  /* grid-auto-flow:column fills straight down the column, and only steps across to a fresh
+     sub-column once it hits the bottom. setRows() sets --rows per column: normally it is just
+     what the column's height holds, but on a cramped screen it is stretched past that so the
+     surplus goes downward behind a vertical scroll rather than sideways out of view. */
+  .list{display:grid;grid-auto-flow:column;grid-template-rows:repeat(var(--rows,8),var(--cell));
+    grid-auto-columns:var(--cell);justify-content:start;align-content:start;
+    gap:var(--gap);padding:8px;flex:1 1 auto;
     min-height:0;min-width:0;overflow-y:auto;overflow-x:hidden;scrollbar-width:thin;}
 
   /* Work items — fill color marks the sprint a feature STARTED (its cohort) */
-  /* flex-shrink lets a 50-deep pile compress to fit its column instead of scrolling out of sight;
-     a short pile keeps the full --bar height, so stack height still reads as "how much work". */
-  .item{flex:0 1 var(--bar);height:var(--bar);min-height:2px;min-width:0;border-radius:3px;
-    background:var(--backlog);
+  /* Square by construction: both grid tracks are --cell, and the item stretches to fill one. */
+  .item{min-width:0;min-height:0;border-radius:3px;background:var(--backlog);
     will-change:transform;transition:transform var(--flip,.55s) cubic-bezier(.4,0,.2,1);}
   .item.reworked{box-shadow:0 0 0 2px var(--rework);}
 
@@ -124,7 +126,9 @@
     .board{flex-direction:column;height:auto;gap:6px;}
     .col{flex:0 0 auto !important;flex-direction:row;align-items:stretch;}
     .col-head{flex:0 0 118px;border-bottom:none;border-right:1px solid var(--line);}
-    .list{min-height:44px;max-height:208px;}
+    /* A definite height, not max-height: setRows() counts a lane's rows from its measured
+       height, and a content-sized lane would measure whatever the last row count produced. */
+    .list{height:clamp(88px,13vh,112px);}
     .sprint{margin-left:0;}
   }
   @media(max-width:460px){
@@ -176,7 +180,7 @@
     <span><i class="sw" style="background:linear-gradient(90deg,hsl(53 68% 60%),hsl(180 68% 60%),hsl(306 68% 60%))"></i>Each color = the sprint a feature started</span>
     <span><i class="sw" style="background:transparent;box-shadow:0 0 0 2px var(--rework) inset"></i>Sent back for fixes</span>
     <span>Its <b>column</b> shows the stage it's in · dashed = a waiting queue</span>
-    <span>A taller stack = more work waiting there</span>
+    <span>More squares = more work waiting there</span>
   </div>
 </div>
 
@@ -404,6 +408,25 @@
     }
   }
 
+  // grid-auto-flow:column needs to be told how many rows a column has. Each list gets the number
+  // its own box can show — and where that is too few to hold all TOTAL features in the sub-columns
+  // that fit across, enough extra rows that the surplus carries on downward behind a vertical
+  // scroll. Either way the squares never claim width the column hasn't got.
+  const GAP=4, PAD=16;                                            // PAD = .list's 8px padding, both sides
+  const track=(px,cell)=>Math.max(1,Math.floor((px+GAP)/(cell+GAP)));
+  function setRows(){
+    for(const el of board.querySelectorAll('.list')){
+      // --cell holds a clamp() expression, and a custom property's computed value is still that
+      // expression — only a real property resolves it to pixels. grid-auto-columns is --cell, so
+      // reading it back gives the square's actual size.
+      const cell=parseFloat(getComputedStyle(el).gridAutoColumns);
+      const w=el.clientWidth-PAD, h=el.clientHeight-PAD;
+      if(!(cell>0)||w<=0||h<=0) continue;                         // not laid out yet
+      el.style.setProperty('--rows',
+        Math.max(track(h,cell), Math.ceil(TOTAL/track(w,cell))));
+    }
+  }
+
   function paint(it,inBacklog){
     const cls='item'+(it.reworked?' reworked':'');
     if(it.el.className!==cls) it.el.className=cls;
@@ -423,14 +446,16 @@
       active[st].forEach(it=>{ paint(it,false); lists[st].appendChild(it.el); });
     });
     done.forEach(it=>{ paint(it,false); lists.done.appendChild(it.el); });
-    layoutColumns();   // before the FLIP read, so items animate from where they really were
+    // Heads first: their height decides how tall each list is, so setRows() would count rows
+    // against last sprint's head — and on the very first paint against an empty one.
+    renderHeaders(); renderStatus();
+    layoutColumns(); setRows();   // before the FLIP read, so items animate from where they really were
     if(animate) els.forEach(e=>{
       const f=first.get(e),l=e.getBoundingClientRect(),dx=f.left-l.left,dy=f.top-l.top;
       if(dx||dy){ e.style.transition='none'; e.style.transform=`translate(${dx}px,${dy}px)`;
         // clearing the inline transition hands timing back to the --flip rule in CSS
         requestAnimationFrame(()=>{ e.style.transition=''; e.style.transform=''; }); }
     });
-    renderHeaders(); renderStatus();
   }
 
   function renderHeaders(){
@@ -545,6 +570,11 @@
   playBtn.addEventListener('click',()=>{ timer?stopPlay():startPlay(); });
   speedEl.addEventListener('input',()=>{ syncFlip(); if(timer){ stopPlay(); startPlay(); } });
   resetBtn.addEventListener('click',()=>{ stopPlay(); reset(); buildBoard(); render(false); updateButtons(); });
+
+  // A resize changes both the square size (via vw) and the column boxes, so re-lay the board out.
+  let resizeTimer=null;
+  window.addEventListener('resize',()=>{ clearTimeout(resizeTimer);
+    resizeTimer=setTimeout(()=>render(false),120); });
 
   syncFlip(); reset(); buildBoard(); render(false); updateButtons();
 })();
